@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend (pytest)
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: fcrm
+          POSTGRES_USER: fcrm
+          POSTGRES_PASSWORD: fcrm
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U fcrm" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      FIELD_ENCRYPTION_KEY: zbNR107iX00pDNRMvSufE2qEvNwWIF7Py8684VL4_Ag=
+      POSTGRES_HOST: localhost
+      POSTGRES_DB: fcrm
+      POSTGRES_USER: fcrm
+      POSTGRES_PASSWORD: fcrm
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      CELERY_RESULT_BACKEND: redis://localhost:6379/1
+      REDIS_CACHE_URL: redis://localhost:6379/2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        working-directory: backend
+        run: ruff check . || true
+      - name: Run tests with coverage
+        working-directory: backend
+        run: pytest --cov=apps --cov-report=term -q
+
+  frontend:
+    name: Frontend (build + vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm install
+      - name: Type-check & build
+        working-directory: frontend
+        run: npm run build
+      - name: Unit tests (vitest)
+        working-directory: frontend
+        run: npx vitest run

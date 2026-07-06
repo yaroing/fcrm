@@ -1,0 +1,109 @@
+# ============================================================================
+# FCRM Humanitarian Feedback Platform — Orchestration des services
+# Lancement : docker compose up --build
+#
+# Services :
+#   db          PostgreSQL 16        (données persistantes)
+#   redis       Redis 7              (broker Celery)
+#   backend     Django + Gunicorn    (API REST, sert aussi /static via WhiteNoise)
+#   celery      Worker Celery        (SMS/email simulés, tâches asynchrones)
+#   celery-beat Planificateur        (vérif SLA, purge données)
+#   web         Nginx + SPA React     (sert le frontend, proxie /api et /admin)
+# ============================================================================
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    # entrypoint.sh : makemigrations + migrate + collectstatic + seed (si activé)
+    command: >
+      gunicorn config.wsgi:application
+      --bind 0.0.0.0:8000 --workers 3 --timeout 120
+    env_file: .env
+    environment:
+      # Seul ce service exécute migrations + collectstatic + seed.
+      RUN_MIGRATIONS: "1"
+    volumes:
+      - static_volume:/app/staticfiles
+      - media_volume:/app/media
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/api/health/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery:
+    build: ./backend
+    command: celery -A config worker --loglevel=info
+    env_file: .env
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-beat:
+    build: ./backend
+    command: celery -A config beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    env_file: .env
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      # ARG injecté au build : l'URL de l'API que la SPA appelle (chemin relatif)
+      args:
+        VITE_API_BASE_URL: /api/v1
+    ports:
+      - "80:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  static_volume:
+  media_volume:
